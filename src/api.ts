@@ -26,6 +26,8 @@ export interface ToolStatus {
   loginError?: string;
   /** The file the gh command resolves to. */
   ghFile?: string | null;
+  /** A verified later PATH match when the configured command is shadowed by a wrapper. */
+  ghAlternative?: { path: string; login: string } | null;
   /** The agent chosen to run reviews (claude, codex, gemini or copilot) and its name. */
   harness?: string;
   agentName?: string;

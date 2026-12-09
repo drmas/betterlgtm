@@ -155,9 +155,14 @@ export default function App() {
   const [orgs, setOrgs] = useState<{ login: string; orgs: string[] } | null>(inboxCache?.orgs ?? null);
   const [orgsError, setOrgsError] = useState<string | null>(null);
   const [configReady, setConfigReady] = useState(false);
+  const configSync = useRef(Promise.resolve());
+  const ghSelection = useMemo(() => ({ path: settings.ghPath }), [settings.ghPath]);
+  const latestGhSelection = useRef(ghSelection);
+  latestGhSelection.current = ghSelection;
   /** Whether gh, claude and git are installed and signed in. Null until the first check answers. */
   const [toolStatus, setToolStatus] = useState<ToolStatus | null>(null);
   const [toolChecking, setToolChecking] = useState(false);
+  const latestToolCheck = useRef(0);
   /** The setup screen was left with problems still open ("Continue anyway"); it stays away until asked for. */
   const [setupSkipped, setSetupSkipped] = useState(false);
   /** The setup screen was asked for from the Help menu. */
@@ -210,20 +215,21 @@ export default function App() {
 
   // The backend needs tool paths, the data folder and Claude options before it runs anything.
   useEffect(() => {
-    api
-      .setConfig({
-        ghPath: settings.ghPath,
-        claudePath: settings.claudePath,
-        harness: settings.harness,
-        codexPath: settings.codexPath,
-        geminiPath: settings.geminiPath,
-        copilotPath: settings.copilotPath,
-        dataDir: settings.dataDir,
-        model: settings.model,
-        effort: settings.effort,
-      })
-      .then(() => setConfigReady(true))
-      .catch(() => setConfigReady(true));
+    const config = {
+      ghPath: settings.ghPath,
+      claudePath: settings.claudePath,
+      harness: settings.harness,
+      codexPath: settings.codexPath,
+      geminiPath: settings.geminiPath,
+      copilotPath: settings.copilotPath,
+      dataDir: settings.dataDir,
+      model: settings.model,
+      effort: settings.effort,
+    };
+    // Apply settings in order. The inbox and setup checks wait for the current update to finish.
+    const applied = configSync.current.catch(() => {}).then(() => api.setConfig(config));
+    configSync.current = applied;
+    applied.then(() => setConfigReady(true), () => setConfigReady(true));
   }, [settings.ghPath, settings.claudePath, settings.harness, settings.codexPath, settings.geminiPath, settings.copilotPath, settings.dataDir, settings.model, settings.effort]);
 
   useEffect(() => applyTheme(settings.theme), [settings.theme]);
@@ -232,16 +238,17 @@ export default function App() {
   const reloadOrgs = useCallback(() => {
     setOrgsError(null);
     const mode = isSampleMode();
-    api
-      .listOrgs()
+    const current = () => mode === isSampleMode() && ghSelection === latestGhSelection.current;
+    const ready = mode ? Promise.resolve() : configSync.current;
+    ready
+      .then(() => current() ? api.listOrgs() : undefined)
       .then((o) => {
-        // An answer from before the sample was entered or left belongs to the other inbox.
-        if (mode !== isSampleMode()) return;
+        if (!o || !current()) return;
         setOrgs(o);
         if (!mode) writeInboxCache({ orgs: o });
       })
-      .catch((e) => mode === isSampleMode() && setOrgsError(errorText(e)));
-  }, []);
+      .catch((e) => current() && setOrgsError(errorText(e)));
+  }, [ghSelection]);
   useEffect(() => {
     if (configReady) reloadOrgs();
   }, [configReady, settings.ghPath, reloadOrgs]);
@@ -249,9 +256,12 @@ export default function App() {
   const refresh = useCallback(async () => {
     setInboxLoading(true);
     const mode = isSampleMode();
+    const current = () => mode === isSampleMode() && ghSelection === latestGhSelection.current;
     try {
+      if (!mode) await configSync.current;
+      if (!current()) return;
       const [review, mine] = await Promise.all([api.listReviewRequests(settings.includeTeams), api.listMyPrs()]);
-      if (mode !== isSampleMode()) return;
+      if (!current()) return;
       setRequests(review);
       setMyPrs(mine);
       setInboxError(null);
@@ -261,11 +271,11 @@ export default function App() {
       // The sample never replaces the saved copy of the real inbox.
       if (!mode) writeInboxCache({ requests: review, myPrs: mine, syncedAt: now });
     } catch (e) {
-      if (mode === isSampleMode()) setInboxError(errorText(e));
+      if (current()) setInboxError(errorText(e));
     } finally {
-      setInboxLoading(false);
+      if (current()) setInboxLoading(false);
     }
-  }, [settings.includeTeams, settings.ghPath]);
+  }, [settings.includeTeams, ghSelection]);
 
   useEffect(() => {
     if (!configReady) return;
@@ -276,13 +286,15 @@ export default function App() {
 
   // Setup: are the tools installed and signed in? Checked at start, when a tool path changes, and when the inbox fails.
   const checkTools = useCallback(() => {
+    const id = ++latestToolCheck.current;
+    const current = () => id === latestToolCheck.current && ghSelection === latestGhSelection.current;
     setToolChecking(true);
-    api
-      .toolStatus()
-      .then(setToolStatus)
-      .catch((e) => setToolStatus({ ghError: errorText(e), agentError: errorText(e), gitError: errorText(e), dataDir: "" }))
-      .finally(() => setToolChecking(false));
-  }, []);
+    configSync.current
+      .then(() => current() ? api.toolStatus() : undefined)
+      .then((status) => { if (status && current()) setToolStatus(status); })
+      .catch((e) => { if (current()) setToolStatus({ ghError: errorText(e), agentError: errorText(e), gitError: errorText(e), dataDir: "" }); })
+      .finally(() => { if (current()) setToolChecking(false); });
+  }, [ghSelection]);
   useEffect(() => {
     if (configReady) checkTools();
   }, [configReady, settings.ghPath, settings.claudePath, settings.harness, settings.codexPath, settings.geminiPath, settings.copilotPath, checkTools]);

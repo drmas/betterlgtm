@@ -133,9 +133,15 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Where a tool's command resolves to: the file itself when given as a path, otherwise the first
 /// match on the PATH the tools run with. `None` when nothing is found.
 pub fn resolve(program: &str) -> Option<String> {
+    resolve_all(program).into_iter().next()
+}
+
+/// All files matching a command, in PATH order. This is used when a PATH wrapper
+/// shadows the installed binary and the wrapper cannot run outside a classified repository.
+pub fn resolve_all(program: &str) -> Vec<String> {
     let given = Path::new(program);
     if given.components().count() > 1 {
-        return given.is_file().then(|| program.to_string());
+        return given.is_file().then(|| program.to_string()).into_iter().collect();
     }
     #[cfg(unix)]
     let (path, exts) = (tool_path().to_string(), vec![String::new()]);
@@ -146,8 +152,9 @@ pub fn resolve(program: &str) -> Option<String> {
     );
     std::env::split_paths(&path)
         .flat_map(|dir| exts.iter().map(move |ext| dir.join(format!("{program}{ext}"))))
-        .find(|candidate| candidate.is_file())
+        .filter(|candidate| candidate.is_file())
         .map(|found| found.to_string_lossy().into_owned())
+        .collect()
 }
 
 /// Runs a program to completion and returns its stdout, or an error that includes stderr.

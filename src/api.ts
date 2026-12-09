@@ -214,6 +214,7 @@ export const api = {
   prDetails: (repo: string, number: number) => invoke<PrDetails>("pr_details", { repo, number }),
   prDiff: (repo: string, number: number) => invoke<string>("pr_diff", { repo, number }),
   prBodyHtml: (repo: string, number: number) => invoke<string>("pr_body_html", { repo, number }),
+  privatePrImage: (repo: string, src: string) => invoke<ArrayBuffer>("private_pr_image", { repo, src }),
   submitReview: (repo: string, number: number, review: { commitId: string; event: ReviewEvent; body: string; comments: ReviewComment[] }) =>
     invoke<string>("submit_review", { repo, number, ...review }),
   prepareWorktree: (repo: string, number: number, baseRef: string) =>

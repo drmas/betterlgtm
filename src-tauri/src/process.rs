@@ -170,6 +170,34 @@ pub async fn run(program: &str, args: &[&str], cwd: Option<&Path>) -> Result<Str
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Preserve binary output and stop the child if its response exceeds the limit.
+pub async fn run_bytes_bounded(program: &str, args: &[&str], cwd: Option<&Path>, limit: usize) -> Result<Vec<u8>, String> {
+    use std::process::Stdio;
+    use tokio::io::AsyncReadExt;
+
+    let mut cmd = command(program);
+    cmd.args(args)
+        .kill_on_drop(true)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(dir) = cwd.map(Path::to_path_buf).or_else(home_dir) {
+        cmd.current_dir(dir);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("Could not run `{program}`: {e}. Is it installed and on PATH?"))?;
+    let stdout = child.stdout.take().ok_or("Could not read command output")?;
+    let mut stdout_buf = Vec::new();
+    stdout.take((limit + 1) as u64).read_to_end(&mut stdout_buf).await.map_err(|e| e.to_string())?;
+    if stdout_buf.len() > limit {
+        return Err("Command output exceeds the size limit".into());
+    }
+    let status = child.wait().await.map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err(format!("`{program} {}` failed", args.join(" ")));
+    }
+    Ok(stdout_buf)
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     #[test]
@@ -177,5 +205,13 @@ mod tests {
         let path = super::tool_path();
         println!("PATH={path}");
         assert!(path.split(':').any(|d| d == "/usr/bin"));
+    }
+
+    #[tokio::test]
+    async fn private_image_output_preserves_bytes_and_enforces_limit() {
+        let args = ["-c", r"printf '\211PNG'"];
+        let bytes = super::run_bytes_bounded("/bin/sh", &args, None, 4).await.unwrap();
+        assert_eq!(bytes, b"\x89PNG");
+        assert!(super::run_bytes_bounded("/bin/sh", &args, None, 3).await.is_err());
     }
 }

@@ -1423,6 +1423,7 @@ export default function App() {
         {details && tab === "analysis" && (
           <AnalysisView
             pr={details}
+            repo={selected.repository.nameWithOwner}
             bodyHtml={loaded?.bodyHtml}
             analysis={analysis}
             analysisRaw={session?.analysisRaw}

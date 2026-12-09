@@ -48,6 +48,7 @@ pub fn run() {
             gh::pr_details,
             gh::pr_diff,
             gh::pr_body_html,
+            gh::private_pr_image,
             worktree::prepare_worktree,
             worktree::diff_since,
             worktree::search_worktree,

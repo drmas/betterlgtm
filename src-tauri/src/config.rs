@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::Deserialize;
@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Manager, State};
 
 use crate::harness::Harness;
-use crate::process::run;
+use crate::process::{resolve_all, run};
 
 /// Settings the backend needs. The frontend owns the settings and pushes them here on start
 /// and whenever they change.
@@ -166,6 +166,23 @@ pub async fn tool_status(app: AppHandle, state: State<'_, ConfigState>) -> Resul
         agent_account(harness, &agent_path),
         run("git", &["--version"], None),
     );
+    let mut gh_alternative = None;
+    if gh.is_err() && c.gh_path == "gh" {
+        // A PATH wrapper can shadow a working CLI. Keep its failure separate: the
+        // alternative can use a different GitHub account and requires an explicit choice.
+        for path in resolve_all("gh").into_iter().skip(1).filter(|path| Path::new(path).is_absolute()) {
+            if !run(&path, &["--version"], None).await.is_ok_and(|version| version.starts_with("gh version ")) {
+                continue;
+            }
+            if let Ok(account) = run(&path, &["api", "user", "--jq", ".login"], None).await {
+                let account = account.trim();
+                if !account.is_empty() {
+                    gh_alternative = Some(json!({ "path": path, "login": account }));
+                    break;
+                }
+            }
+        }
+    }
     let gh = gh.map(|v| v.lines().next().unwrap_or("").to_string());
     let login = login.map(|v| v.trim().to_string());
     // Copilot CLI follows its version with a line about updating.
@@ -180,6 +197,7 @@ pub async fn tool_status(app: AppHandle, state: State<'_, ConfigState>) -> Resul
     Ok(json!({
         "gh": gh.as_ref().ok(), "ghError": gh.as_ref().err(),
         "ghFile": crate::process::resolve(&c.gh_path),
+        "ghAlternative": gh_alternative,
         "login": login.as_ref().ok(),
         // Only meaningful when gh itself runs: not signed in, or GitHub can't be reached.
         "loginError": if gh.is_ok() { login.as_ref().err() } else { None },

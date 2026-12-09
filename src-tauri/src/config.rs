@@ -115,11 +115,12 @@ async fn agent_account(harness: Harness, path: &str) -> Value {
             }
         }
         Harness::Codex => match run(path, &["login", "status"], None).await {
-            // "Logged in using ChatGPT"
+            // Codex uses the exit status as the auth signal; successful status text may be on stderr
+            // and does not always begin with "Logged in". Keep the optional method from stdout.
             Ok(out) => {
                 let line = out.lines().next().unwrap_or("").trim().to_string();
                 let method = line.strip_prefix("Logged in using ").map(str::to_string);
-                json!({ "signedIn": line.to_lowercase().starts_with("logged in"), "method": method })
+                json!({ "signedIn": true, "method": method })
             }
             Err(_) => json!({ "signedIn": false }),
         },

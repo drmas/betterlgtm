@@ -121,6 +121,8 @@ export function Onboarding(p: Props) {
   const items = p.status ? setupItems(p.status) : null;
   const broken = items?.filter((i) => i.state !== "ok") ?? [];
   const missing = broken.some((i) => i.state === "missing");
+  const unusable = broken.some((i) => i.state === "unusable");
+  const ghAlternative = p.settings.ghPath === "gh" ? p.status?.ghAlternative : null;
   /** Without a working gh there are no organizations to wait for. */
   const ghReady = !broken.some((i) => i.id === "gh");
 
@@ -144,9 +146,15 @@ export function Onboarding(p: Props) {
           <div className="set-group">
             {items ? items.map((i) => <ToolRow key={i.id} item={i} />) : <div className="set-row muted"><Loader size={14} className="spin" />Checking what's installed…</div>}
           </div>
-          {missing && (
+          {ghAlternative && (
             <p className="onb-note">
-              Already installed? Apps started from a launcher don't always see what your terminal sees.{" "}
+              GitHub CLI at <code className="mono selectable">{ghAlternative.path}</code> is signed in as <strong>{ghAlternative.login}</strong>.{" "}
+              <button type="button" className="link" onClick={() => p.update({ ghPath: ghAlternative.path })}>Use this path</button>
+            </p>
+          )}
+          {(missing || unusable) && (
+            <p className="onb-note">
+              {missing && "Already installed? Apps started from a launcher don't always see what your terminal sees. "}
               <button type="button" className="link" onClick={p.onSetPaths}><FolderCog size={12} style={{ marginRight: 4, verticalAlign: -2 }} />Set the full path</button>
             </p>
           )}

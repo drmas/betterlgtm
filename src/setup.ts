@@ -9,7 +9,7 @@ export interface SetupItem {
   name: string;
   /** What the app uses it for. */
   purpose: string;
-  state: "ok" | "missing" | "signedout";
+  state: "ok" | "missing" | "unusable" | "signedout";
   /** One line on where things stand, such as the version or what is wrong. */
   detail: string;
   /** The tool's own error, when it gave one. */
@@ -47,7 +47,9 @@ export function setupItems(s: ToolStatus): SetupItem[] {
   const signedIn = s.agentAccount?.signedIn;
   return [
     !s.gh
-      ? item("gh", "GitHub CLI", "missing", "Not found on this computer", INSTALL.gh[os], s.ghError)
+      ? s.ghFile
+        ? item("gh", "GitHub CLI", "unusable", "Found on this computer, but could not run", [], s.ghError)
+        : item("gh", "GitHub CLI", "missing", "Not found on this computer", INSTALL.gh[os], s.ghError)
       : !s.login
         ? item("gh", "GitHub CLI", "signedout", "Installed, but not signed in to GitHub, or GitHub can't be reached", [{ label: "Sign in", command: "gh auth login" }], s.loginError)
         : item("gh", "GitHub CLI", "ok", `Signed in as ${s.login}`),

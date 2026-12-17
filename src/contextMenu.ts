@@ -28,17 +28,26 @@ export function contextMenu(items: ContextItem[]) {
 }
 
 /** Copy text. Clipboard access needs a user gesture in some webviews, so fall back to a hidden field. */
-export function copyText(text: string) {
-  navigator.clipboard?.writeText(text).catch(() => {
-    const t = document.createElement("textarea");
-    t.value = text;
-    t.style.position = "fixed";
-    t.style.opacity = "0";
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // Some webviews require the hidden-field fallback.
+  }
+  const t = document.createElement("textarea");
+  t.value = text;
+  t.style.position = "fixed";
+  t.style.opacity = "0";
+  try {
     document.body.appendChild(t);
     t.select();
-    document.execCommand("copy");
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  } finally {
     t.remove();
-  });
+  }
 }
 
 /**

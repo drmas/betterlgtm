@@ -1,6 +1,6 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
-  ArrowLeft, ChevronDown, ChevronRight, ChevronUp, CircleCheck, ExternalLink, FileDiff, FileText, FileX, Flag, Funnel,
+  ArrowLeft, Check, ChevronDown, ChevronRight, ChevronUp, CircleCheck, ClipboardCopy, ExternalLink, FileDiff, FileText, FileX, Flag, Funnel,
   BadgeCheck, CircleDashed, Sparkles, CircleSlash, CircleX, ShieldAlert, LayoutDashboard, Loader, MessageSquare, MessageSquarePlus, OctagonExclamationPoint, Play, RefreshCw, RotateCcw, Wrench,
   type LucideIcon,
 } from "lucide-react";
@@ -456,8 +456,26 @@ function RiskAndTests(p: Props & { analysis: Analysis }) {
 
 function Overview(p: Props & { analysis: Analysis }) {
   const a = p.analysis;
+  const [promptState, setPromptState] = useState<"idle" | "copied" | "error">("idle");
   const problems = a.claims.map((c, i) => ({ c, i })).filter(({ c }) => c.verdict !== "implemented");
   const settled = (i: number) => p.states?.[i]?.state === "dismissed" || p.states?.[i]?.state === "resolved";
+  const isActionable = (i: number) => !settled(i) && p.checks?.[i]?.status !== "fixed";
+  const actionableFindingIndexes = a.findings.map((_, i) => i).filter(isActionable);
+  const actionableClaims = problems.filter(({ c }) => c.finding === undefined || isActionable(c.finding));
+  const canCopyFixPrompt = !!p.ownPr && (actionableFindingIndexes.length > 0 || actionableClaims.length > 0);
+  const copyFixPrompt = async () => {
+    const prompt = buildHandoffPrompt({
+      pr: p.pr,
+      head: p.analysisHead,
+      analysis: { ...a, claims: actionableClaims.map(({ c }) => c) },
+      states: p.states,
+      findings: actionableFindingIndexes,
+      claims: true,
+    });
+    const copied = await copyText(`${p.pr.url}\n\n${prompt}\n\nRun focused checks for the changes you made and report the results.`);
+    setPromptState(copied ? "copied" : "error");
+    window.setTimeout(() => setPromptState("idle"), 1800);
+  };
   const major = a.findings
     .map((f, i) => ({ f, i }))
     .filter(({ f, i }) => (f.severity === "critical" || f.severity === "high") && !settled(i));
@@ -534,7 +552,15 @@ function Overview(p: Props & { analysis: Analysis }) {
       )}
 
       <section style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-        <h2 className="section-title">Needs your attention</h2>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <h2 className="section-title" style={{ flex: 1, minWidth: 180, margin: 0 }}>Needs your attention</h2>
+          {canCopyFixPrompt && (
+            <button type="button" className="btn sm" onClick={copyFixPrompt} aria-live="polite">
+              {promptState === "copied" ? <Check size={13} /> : <ClipboardCopy size={13} />}
+              {promptState === "copied" ? "Copied" : promptState === "error" ? "Copy failed" : "Copy fix prompt"}
+            </button>
+          )}
+        </div>
         {problems.length === 0 && major.length === 0 && (
           <p style={{ margin: 0 }}>Nothing above medium severity, and the description matches the code.</p>
         )}

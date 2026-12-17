@@ -1,8 +1,8 @@
 use serde_json::Value;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, State, Url, ipc::Response};
 
 use crate::config::ConfigState;
-use crate::process::run;
+use crate::process::{run, run_bytes_bounded};
 use crate::worktree;
 
 fn parse(out: &str) -> Result<Value, String> {
@@ -316,6 +316,106 @@ pub async fn pr_body_html(config: State<'_, ConfigState>, repo: String, number: 
     )
     .await?;
     Ok(out.trim_end().to_string())
+}
+
+const MAX_PRIVATE_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+
+fn private_image_endpoint(repo: &str, src: &str) -> Option<String> {
+    let url = Url::parse(src).ok()?;
+    if url.scheme() != "https" || url.host_str()? != "github.com" || url.port().is_some()
+        || !url.username().is_empty() || url.password().is_some()
+        || url.query().is_some() || url.fragment().is_some()
+    {
+        return None;
+    }
+    let raw_path = url.path().to_ascii_lowercase();
+    if ["%2f", "%5c", "%00", "%2e", ":", "{", "}"].iter().any(|part| raw_path.contains(part)) {
+        return None;
+    }
+    let mut pieces = url.path_segments()?;
+    let owner = pieces.next()?;
+    let name = pieces.next()?;
+    let valid_segment = |value: &str| !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    if !valid_segment(owner) || !valid_segment(name)
+        || !format!("{owner}/{name}").eq_ignore_ascii_case(repo) || pieces.next()? != "raw"
+    {
+        return None;
+    }
+    let (kind, reference) = match pieces.next()? {
+        "refs" => (Some(pieces.next()?), pieces.next()?),
+        name => (None, name),
+    };
+    if !valid_segment(reference) {
+        return None;
+    }
+    let reference = match kind {
+        Some(kind @ ("heads" | "tags")) => format!("refs%2F{kind}%2F{reference}"),
+        Some(_) => return None,
+        None => reference.to_string(),
+    };
+    let path: Vec<_> = pieces.collect();
+    if path.iter().any(|part| part.is_empty()) {
+        return None;
+    }
+    let extension = path.last()?.rsplit_once('.')?.1.to_ascii_lowercase();
+    if !matches!(extension.as_str(), "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp") {
+        return None;
+    }
+    Some(format!("repos/{owner}/{name}/contents/{}?ref={reference}", path.join("/")))
+}
+
+#[tauri::command]
+pub async fn private_pr_image(config: State<'_, ConfigState>, repo: String, src: String) -> Result<Response, String> {
+    let endpoint = private_image_endpoint(&repo, &src).ok_or("Unsupported private GitHub image URL")?;
+    let gh = config.get().gh_path;
+    let bytes = run_bytes_bounded(
+        &gh,
+        &["api", "--hostname", "github.com", "--method", "GET", &endpoint, "-H", "Accept: application/vnd.github.raw"],
+        None,
+        MAX_PRIVATE_IMAGE_BYTES,
+    )
+    .await?;
+    let raster = bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(b"\xff\xd8\xff")
+        || bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a")
+        || bytes.starts_with(b"BM")
+        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"));
+    if !raster {
+        return Err("Private GitHub response is not a supported raster image".into());
+    }
+    Ok(Response::new(bytes))
+}
+
+#[cfg(test)]
+mod private_image_tests {
+    use super::private_image_endpoint;
+
+    #[test]
+    fn accepts_same_repo_raw_raster_paths() {
+        assert_eq!(
+            private_image_endpoint("acme/project", "https://github.com/acme/project/raw/evidence/mobile/image.png"),
+            Some("repos/acme/project/contents/mobile/image.png?ref=evidence".into()),
+        );
+        assert_eq!(
+            private_image_endpoint("Acme/Project", "https://github.com/acme/project/raw/refs/heads/evidence/mobile/screen%20shot.PNG"),
+            Some("repos/acme/project/contents/mobile/screen%20shot.PNG?ref=refs%2Fheads%2Fevidence".into()),
+        );
+    }
+
+    #[test]
+    fn rejects_urls_outside_the_private_image_scope() {
+        for src in [
+            "https://raw.githubusercontent.com/acme/project/evidence/image.png",
+            "https://github.com/other/project/raw/evidence/image.png",
+            "https://github.com/acme/project/raw/evidence/image.svg",
+            "https://github.com/acme/project/raw/evidence/image.png?ref=main",
+            "https://github.com/acme/project/raw/evidence%2Fpath/image.png",
+            "https://github.com/acme/project/raw/evidence/folder%2Fimage.png",
+            "https://user@github.com/acme/project/raw/evidence/image.png",
+        ] {
+            assert!(private_image_endpoint("acme/project", src).is_none(), "{src}");
+        }
+    }
 }
 
 #[tauri::command]

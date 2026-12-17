@@ -29,6 +29,7 @@ export interface RunState {
 
 interface Props {
   pr: PrDetails;
+  repo: string;
   bodyHtml?: string;
   analysis?: Analysis;
   analysisRaw?: string;
@@ -574,7 +575,7 @@ function Overview(p: Props & { analysis: Analysis }) {
           <span style={{ flex: 1 }}>PR description by {p.pr.author.login}</span>
         </summary>
         <div style={{ padding: "4px 16px 12px" }}>
-          <GithubHtml html={p.bodyHtml} fallback={p.pr.body} />
+          <GithubHtml html={p.bodyHtml} fallback={p.pr.body} repo={p.repo} />
         </div>
       </details>
     </>
@@ -622,7 +623,7 @@ function Detail(p: Props & { analysis: Analysis }) {
           {p.ownPr && p.onEditDescription && <button type="button" className="btn sm" onClick={p.onEditDescription}><Sparkles size={13} />Edit with {agent}</button>}
           <button type="button" className="btn sm" onClick={() => openUrl(p.pr.url)}><ExternalLink size={13} />GitHub</button>
         </div>
-        <GithubHtml html={p.bodyHtml} fallback={p.pr.body} />
+        <GithubHtml html={p.bodyHtml} fallback={p.pr.body} repo={p.repo} />
       </>
     );
   }
@@ -823,7 +824,7 @@ function StartPanel(p: Props) {
             <button type="button" className="btn sm" onClick={() => openUrl(p.pr.url)}><ExternalLink size={13} />GitHub</button>
           </div>
           <div className="excerpt" style={{ padding: "12px 16px" }}>
-            <GithubHtml html={p.bodyHtml} fallback={p.pr.body} />
+            <GithubHtml html={p.bodyHtml} fallback={p.pr.body} repo={p.repo} />
           </div>
         </section>
       </div>

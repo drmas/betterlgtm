@@ -59,6 +59,8 @@ export interface Settings {
   verifyFindings: boolean;
   /** Which agent runs that second pass: the one running the review, or another installed agent. */
   verifyWith: HarnessId | "same";
+  /** Guided review asks what you think a risky part does before explaining it (up to 2 per PR). */
+  predictFirst: boolean;
   /** The first-run choices were made, or skipped. */
   onboarded: boolean;
   // Tools and storage
@@ -103,6 +105,7 @@ export const DEFAULT_SETTINGS: Settings = {
   autoAnalyzeBudgetUsd: 5,
   verifyFindings: true,
   verifyWith: "same",
+  predictFirst: false,
   onboarded: false,
   ghPath: "gh",
   claudePath: "claude",

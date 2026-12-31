@@ -55,6 +55,8 @@ export interface Finding {
   previous?: number;
   /** The result of the second pass that tried to disprove the finding. */
   check?: { status: "confirmed" | "uncertain"; note: string };
+  /** Added from a chat answer by the reviewer. */
+  fromChat?: boolean;
 }
 
 /** One step of the guided review: related changes across files, read together. */
@@ -372,6 +374,12 @@ export function buildAnalysisPrompt(pr: PrDetails, o: AnalysisOptions = {}): str
   return baseAnalysisPrompt(pr, o.generatedPatterns) + linked + discussed + settled + before + habits + self + focus + extra;
 }
 
+/** How to write a finding's suggestion and locations; shared by the analysis and by turning a chat answer into a finding. */
+const FINDING_DETAIL_RULES = `When a finding's fix is a small, certain change to exactly the lines of its first anchor, add "suggestion":
+the full replacement text for those lines (startLine to endLine of the new file), with the original indentation and
+no diff markers. Leave it out when the fix touches other lines or you aren't sure.
+Line numbers refer to the new version of the file. Paths are relative to the repository root.`;
+
 function baseAnalysisPrompt(pr: PrDetails, generatedPatterns: string[] = []): string {
   return `You are helping a developer review pull request #${pr.number} "${pr.title}" by ${pr.author.login}.
 The PR head is checked out in the current directory (detached HEAD). The base branch is origin/${pr.baseRefName}.
@@ -410,10 +418,7 @@ The reviewer skims. Be brief and concrete:
 - Use \`inline code\` for identifiers. No headings, no bold.
 - Limits: title up to 8 words; summary 2–4 bullets; finding body 1–3 bullets; fix one line;
   claim note one line; recommendation reason one line; risk "why" one line; "unmentioned" text one line.
-When a finding's fix is a small, certain change to exactly the lines of its first anchor, add "suggestion":
-the full replacement text for those lines (startLine to endLine of the new file), with the original indentation and
-no diff markers. Leave it out when the fix touches other lines or you aren't sure.
-Line numbers refer to the new version of the file. Paths are relative to the repository root.
+${FINDING_DETAIL_RULES}
 When you are done, give the result as one JSON object in this shape:
 
 \`\`\`json
@@ -529,24 +534,30 @@ export function parseChangeMap(answer: unknown): ChangeMap | undefined {
   return undefined;
 }
 
+/** One finding as the agent wrote it, made safe for the views. Only the app sets the id, the check and fromChat. */
+function asFinding(f: any): Finding {
+  return {
+    ...f,
+    severity: asSeverity(f.severity),
+    category: typeof f.category === "string" ? f.category : "",
+    title: typeof f.title === "string" && f.title.trim() ? f.title : "Untitled finding",
+    body: asText(f.body),
+    fix: f.fix ? asText(f.fix) : undefined,
+    suggestion: typeof f.suggestion === "string" && f.suggestion.trim() ? f.suggestion.replace(/\n$/, "") : undefined,
+    anchors: asAnchors(f.anchors),
+    previous: Number.isInteger(f.previous) ? f.previous : undefined,
+    id: undefined,
+    check: undefined,
+    fromChat: undefined,
+  };
+}
+
 /** Reads the analysis out of Claude's final answer. Returns null when there is none. */
 export function parseAnalysis(answer: unknown): Analysis | null {
   for (const data of candidates(answer)) {
     try {
       if (!Array.isArray(data.findings) && !Array.isArray(data.claims)) continue;
-      const findings = asArray<Finding>(data.findings).filter((f) => f && typeof f === "object").map((f) => ({
-        ...f,
-        severity: asSeverity(f.severity),
-        category: typeof f.category === "string" ? f.category : "",
-        title: typeof f.title === "string" && f.title.trim() ? f.title : "Untitled finding",
-        body: asText(f.body),
-        fix: f.fix ? asText(f.fix) : undefined,
-        suggestion: typeof f.suggestion === "string" && f.suggestion.trim() ? f.suggestion.replace(/\n$/, "") : undefined,
-        anchors: asAnchors(f.anchors),
-        previous: Number.isInteger(f.previous) ? f.previous : undefined,
-        id: undefined,
-        check: undefined,
-      }));
+      const findings = asArray<Finding>(data.findings).filter((f) => f && typeof f === "object").map(asFinding);
       const order = findings.map((_, i) => i).sort((a, b) => SEVERITY_RANK[findings[a].severity] - SEVERITY_RANK[findings[b].severity]);
       const remap = new Map(order.map((oldIndex, newIndex) => [oldIndex, newIndex]));
       const rec = data.recommendation;
@@ -580,6 +591,86 @@ export function parseAnalysis(answer: unknown): Analysis | null {
     }
   }
   return null;
+}
+
+/** For turning one chat answer into a finding: the analysis's finding shape, or a reason there is none. */
+export const PROMOTE_SCHEMA = {
+  type: "object",
+  properties: { finding: ANALYSIS_SCHEMA.properties.findings.items, none: TEXT },
+};
+
+/** Asks the chat session, which holds the question and its context, to turn one of its answers into a finding. */
+export function buildPromotePrompt(question: string, answer: string): string {
+  return `Make one finding from your answer below, so the reviewer can track it like the findings of your analysis.
+
+The question:
+<question>
+${oneLine(question, 600)}
+</question>
+
+Your answer:
+<answer>
+${answer.trim().slice(0, 2000)}
+</answer>
+
+Do this only when the answer identifies a concrete problem in this pull request's code. Then give exactly one finding:
+severity critical, high, medium or low; a category; a title up to 8 words; a body of 1–3 short bullets; a one-line fix;
+and the lines it is about in "anchors". Check the code again rather than trusting the answer.
+${FINDING_DETAIL_RULES}
+When the answer explains something but names no problem in the code, give "none" with one line on why instead.
+Give the result as one JSON object in one of these shapes:
+
+\`\`\`json
+{ "finding": { "severity": "critical|high|medium|low", "category": "Correctness|Security|Behavior change|Tests|Data handling|Performance|Maintainability",
+               "title": "...", "body": ["..."], "fix": "...", "suggestion": "replacement lines", "confidence": "high|medium|low",
+               "anchors": [{ "path": "src/x.ts", "startLine": 10, "endLine": 14 }] } }
+\`\`\`
+or
+\`\`\`json
+{ "none": "..." }
+\`\`\``;
+}
+
+/** Reads the result of buildPromotePrompt: one finding from chat, a reason there is none, or null when unreadable. */
+export function parsePromote(answer: unknown): { finding: Finding } | { none: string } | null {
+  for (const data of candidates(answer)) {
+    const f = data.finding;
+    if (f && typeof f === "object" && typeof f.title === "string" && f.title.trim()) return { finding: { ...asFinding(f), fromChat: true } };
+    if (typeof data.none === "string" && data.none.trim()) return { none: data.none.trim() };
+  }
+  return null;
+}
+
+/**
+ * The question and the whole answer of a chat turn, when item i is the turn's last answer. An answer can come
+ * in several parts with tool calls between them; the turn runs to the next question. Once a note follows (a finding
+ * was added, or there was nothing to track), the turn has no action.
+ */
+export function chatTurn(chat: { role: string; text: string }[], i: number): { question: string; answer: string } | null {
+  if (chat[i]?.role !== "assistant") return null;
+  // A later answer in the same turn takes the action; a note means this turn was already turned into a finding.
+  for (let j = i + 1; j < chat.length && chat[j].role !== "user"; j++) if (chat[j].role === "assistant" || chat[j].role === "note") return null;
+  let q = i;
+  while (q >= 0 && chat[q].role !== "user") q--;
+  if (q < 0) return null;
+  const answer = chat.slice(q + 1, i + 1).filter((c) => c.role === "assistant").map((c) => c.text).join("\n\n");
+  return { question: chat[q].text, answer };
+}
+
+/**
+ * Keeps the reviewer's chat findings across a re-run: one the new analysis repeats keeps its tag, and one it leaves
+ * out stays unless the reviewer dismissed or resolved it. The reviewer raised it on purpose.
+ */
+export function keepChatFindings(next: Analysis, earlier: EarlierFinding[]): Analysis {
+  const chat = earlier.filter((e) => e.finding.fromChat);
+  if (!chat.length) return next;
+  const ids = new Set(chat.map((e) => findingId(e.finding)));
+  const findings = next.findings.map((f) => (f.id && ids.has(f.id) ? { ...f, fromChat: true } : f));
+  const repeated = new Set(findings.filter((f) => f.id).map((f) => f.id));
+  const kept = chat
+    .filter((e) => !repeated.has(findingId(e.finding)) && e.state?.state !== "dismissed" && e.state?.state !== "resolved")
+    .map((e) => e.finding);
+  return { ...next, findings: [...findings, ...kept] };
 }
 
 export function anchorLabel(a: Anchor): string {

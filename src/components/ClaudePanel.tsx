@@ -1,6 +1,7 @@
 import { ArrowUp, ChevronDown, ChevronRight, Eraser, Flag, Loader, MessageSquare, Square, Terminal, TriangleExclamationPoint, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { ChatItem } from "../sessions";
+import { chatTurn } from "../analysis";
 import { Markdown } from "./Markdown";
 import { useAgent } from "../harness";
 
@@ -23,19 +24,26 @@ interface Props {
   onCancel: () => void;
   onClear: () => void;
   onHide: () => void;
+  /** Whether an answer can be turned into a finding: there is an analysis to add it to. */
+  canPromote: boolean;
+  /** Turns the chat turn whose last answer is item i into a finding. */
+  onPromote: (i: number) => void;
+  onOpenFinding: (id: string) => void;
+  /** Replaces "{agent} is working…" while a run is going. */
+  status?: string;
 }
 
-type Block = { kind: "item"; item: ChatItem } | { kind: "tools"; items: ChatItem[] };
+type Block = { kind: "item"; item: ChatItem; index: number } | { kind: "tools"; items: ChatItem[] };
 
 /** Consecutive tool calls are folded into one line so the answers stay readable. */
 function toBlocks(chat: ChatItem[]): Block[] {
   const out: Block[] = [];
-  for (const item of chat) {
+  chat.forEach((item, index) => {
     const last = out[out.length - 1];
     if (item.role === "tool" && last?.kind === "tools") last.items.push(item);
     else if (item.role === "tool") out.push({ kind: "tools", items: [item] });
-    else out.push({ kind: "item", item });
-  }
+    else out.push({ kind: "item", item, index });
+  });
   return out;
 }
 
@@ -161,13 +169,22 @@ export function ClaudePanel(p: Props) {
               {b.item.context && <span className="msg-ctx"><Flag size={11} />{b.item.context}</span>}
               <div className="bubble">{b.item.text}</div>
             </div>
+          ) : b.item.role === "note" ? (
+            <div key={i} className="muted msg-note">
+              {b.item.findingId ? <button type="button" className="link" onClick={() => p.onOpenFinding(b.item.findingId!)}>{b.item.text}</button> : b.item.text}
+            </div>
           ) : b.item.role === "error" ? (
             <div key={i} className="msg-error"><TriangleExclamationPoint size={14} />{b.item.text}</div>
           ) : (
-            <div key={i} className="answer"><Markdown text={b.item.text} /></div>
+            <div key={i} className="answer">
+              <Markdown text={b.item.text} />
+              {p.canPromote && !p.running && chatTurn(p.chat, b.index) && (
+                <div style={{ marginTop: 6 }}><button type="button" className="chip-btn" onClick={() => p.onPromote(b.index)}>Make it a finding</button></div>
+              )}
+            </div>
           ),
         )}
-        {p.running && <div className="muted thinking"><Loader size={13} className="spin" />{agent} is working…</div>}
+        {p.running && <div className="muted thinking"><Loader size={13} className="spin" />{p.status ?? `${agent} is working…`}</div>}
         {!p.running && (
           <div className="chat-suggest" style={{ paddingTop: 2 }}>
             {suggestions.map((s) => (

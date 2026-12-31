@@ -5,10 +5,12 @@ import type { Analysis, FindingChecks, FindingState } from "./analysis";
 import type { DraftComment } from "./components/DiffView";
 
 export interface ChatItem {
-  role: "user" | "assistant" | "tool" | "error";
+  role: "user" | "assistant" | "tool" | "error" | "note";
   text: string;
   /** What the question was about (a finding, claim or file), shown as a small tag. */
   context?: string;
+  /** On the line that says a finding was added from chat: the finding's id, so the line can open it. */
+  findingId?: string;
 }
 
 /** Everything the app remembers about one PR review, persisted across restarts. */

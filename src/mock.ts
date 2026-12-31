@@ -407,6 +407,20 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
       const isSummary = prompt.includes("overall summary for the GitHub review");
       const isDescription = prompt.includes("Write the description for my pull request");
       const isReply = prompt.includes("Write my reply to this conversation");
+      const isPromote = prompt.includes("Make one finding from your answer");
+      const promoted = /<question>\s*Why might/.test(prompt)
+        ? { none: "It explains why the change was made; there's no problem in the code." }
+        : {
+            finding: {
+              severity: "high",
+              category: "Correctness",
+              title: "Charges are never saved for replay",
+              body: ["The route calls `lookup()` but never `save()` after `createCharge`.", "A retried request with the same key charges again."],
+              fix: "Call `save(key, { status: 201, body, savedAt })` after the charge.",
+              confidence: "high",
+              anchors: [{ path: "src/http/charges.ts", startLine: 44, endLine: 45 }],
+            },
+          };
       const recheck = {
         results: [
           { index: 0, status: "fixed", note: "save() now takes a lock with SET NX before charging, so a second request waits." },
@@ -414,7 +428,9 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
           { index: 2, status: "unclear", note: "The cached body didn't change; it depends on what the client needs." },
         ],
       };
-      const result = isReply
+      const result = isPromote
+        ? "```json\n" + JSON.stringify(promoted) + "\n```"
+        : isReply
         ? "Good catch. I'll return 409 when the same key comes with a different body, and add a test for it."
         : isDescription
         ? "## What\n\n- Moves invoice delivery from the cron job to the new `invoices` queue\n- Retries failed deliveries with backoff\n\n## Why\n\nThe cron job dropped invoices when the mail provider timed out.\n\n## How to test\n\n- `npm test -- invoices`\n- Send a test invoice in staging and check the queue dashboard\n\n## Watch for\n\n- The old cron entry is removed in the same deploy"
@@ -429,7 +445,7 @@ export async function mockInvoke(cmd: string, args: Record<string, unknown> = {}
         : isGuide
           ? "```json\n" + JSON.stringify({ walkthrough, map: changeMap }) + "\n```"
           : "ok";
-      onEvent?.({ type: "assistant", message: { content: [{ type: "text", text: isAnalysis || isGuide || isRecheck || isVerify ? "Done." : "This is a sample answer from the browser preview." }] } });
+      onEvent?.({ type: "assistant", message: { content: [{ type: "text", text: isAnalysis || isGuide || isRecheck || isVerify || isPromote ? "Done." : "This is a sample answer from the browser preview." }] } });
       onEvent?.({ type: "result", session_id: "mock-session", result, usage: { input_tokens: 12000, output_tokens: 900 } });
       return null;
     }

@@ -641,6 +641,7 @@ function Detail(p: Props & { analysis: Analysis }) {
             <Cat size={14} />{f.category}{f.confidence ? ` · ${f.confidence} confidence` : ""}
           </span>
           {f.notInDescription && <span className="tag"><FileX size={12} />Not in description</span>}
+          {f.fromChat && <span className="tag"><MessageSquare size={12} />From chat</span>}
           {f.check && (
             <span className={`check-badge ${f.check.status === "confirmed" ? "check-ok" : ""}`} title={f.check.note}>
               {f.check.status === "confirmed" ? "Double-checked" : "Not confirmed"}

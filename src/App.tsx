@@ -5,7 +5,7 @@ import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { parseDiff, type FileData } from "react-diff-view";
 import { api, describeToolUse, errorText, isSampleMode, setSampleMode, type ClaudeEvent, type ToolStatus, type BlastRadius, type LastReview, type LinkedIssue, type PrDetails, type ReviewRequest, type ReviewThread } from "./api";
-import { ANALYSIS_SCHEMA, RECHECK_SCHEMA, VERIFY_SCHEMA, VERIFY_SCHEMA_STRICT, WALKTHROUGH_SCHEMA, anchorLabel, answerOf, applyVerification, carryFindingIds, currentStates, findingId, settledNote, worthVerifying, type EarlierFinding, type Finding, type RepoDismissal, type FindingState, buildAnalysisPrompt, buildDescriptionPrompt, buildReplyPrompt, buildSummaryPrompt, buildRecheckPrompt, buildVerifyPrompt, buildWalkthroughPrompt, parseAnalysis, parseChangeMap, parseRecheck, parseVerify, parseWalkthrough, type Anchor } from "./analysis";
+import { ANALYSIS_SCHEMA, RECHECK_SCHEMA, VERIFY_SCHEMA, VERIFY_SCHEMA_STRICT, WALKTHROUGH_SCHEMA, anchorLabel, answerOf, applyVerification, carryFindingIds, chatTurn, keepChatFindings, buildPromotePrompt, parsePromote, PROMOTE_SCHEMA, currentStates, findingId, settledNote, worthVerifying, type EarlierFinding, type Finding, type RepoDismissal, type FindingState, buildAnalysisPrompt, buildDescriptionPrompt, buildReplyPrompt, buildSummaryPrompt, buildRecheckPrompt, buildVerifyPrompt, buildWalkthroughPrompt, parseAnalysis, parseChangeMap, parseRecheck, parseVerify, parseWalkthrough, type Anchor } from "./analysis";
 import type { OutlineKey, RunState } from "./components/AnalysisView";
 import { ClaudePanel, type ChatContext } from "./components/ClaudePanel";
 import type { DiffMode } from "./components/DiffView";
@@ -198,6 +198,8 @@ export default function App() {
   const { sessions, update, remove: removeSessions, clearAll, ready: sessionsReady } = useSessions();
   const [runs, setRuns] = useState<Record<string, RunState>>({});
   const [chatRunning, setChatRunning] = useState<Record<string, boolean>>({});
+  /** What the chat says it's doing, when it isn't answering a question. */
+  const [chatStatus, setChatStatus] = useState<Record<string, string | undefined>>({});
   const [chatFocus, setChatFocus] = useState(0);
   const runIds = useRef<Record<string, string>>({});
 
@@ -569,7 +571,7 @@ export default function App() {
         }
       }, { schema: ANALYSIS_SCHEMA, maxBudgetUsd: budget });
       let parsed = parseAnalysis(answer);
-      if (parsed) parsed = { ...carryFindingIds(parsed, earlier.map((x) => x.finding)), repoDismissals: dismissedInRepo.length ? dismissedInRepo : undefined };
+      if (parsed) parsed = { ...keepChatFindings(carryFindingIds(parsed, earlier.map((x) => x.finding)), earlier), repoDismissals: dismissedInRepo.length ? dismissedInRepo : undefined };
 
       // Second pass, in a fresh session so it doesn't inherit the analysis's reasoning. If it fails, the findings stay as they are.
       const toCheck = parsed ? parsed.findings.flatMap((f, i) => (worthVerifying(f) ? [i] : [])) : [];
@@ -686,6 +688,54 @@ export default function App() {
       push({ role: "error", text: errorText(e) });
     } finally {
       setChatRunning((c) => ({ ...c, [k]: false }));
+    }
+  };
+
+  /** Turns the chat turn whose last answer is item i into a tracked finding, in the chat's own session. */
+  const promoteAnswer = async (i: number) => {
+    if (!selected || !loaded || loaded.key !== key || !key || !analysis) return;
+    const k = key;
+    const turn = chatTurn(sessions[k]?.chat ?? [], i);
+    if (!turn) return;
+    const push = (item: ChatItem) => update(k, (s) => ({ ...s, chat: [...s.chat, item] }));
+    setChatRunning((c) => ({ ...c, [k]: true }));
+    setChatStatus((c) => ({ ...c, [k]: `${agent} is writing the finding…` }));
+    const runId = `chat-${k}-${Date.now()}`;
+    runIds.current[`chat-${k}`] = runId;
+    try {
+      const wt = await ensureWorktree(k, selected, loaded.details);
+      let answer: unknown = "";
+      await api.claudeRun(runId, wt, buildPromotePrompt(turn.question, turn.answer), sessions[k]?.sessionId, (e) => {
+        if (e.type === "result") {
+          answer = answerOf(e);
+          update(k, (s) => ({
+            ...s,
+            sessionId: e.session_id ?? s.sessionId,
+            tokens: (s.tokens ?? 0) + tokensOf(e),
+            costUsd: (s.costUsd ?? 0) + (e.total_cost_usd ?? 0),
+          }));
+        }
+      }, { schema: PROMOTE_SCHEMA });
+      const result = parsePromote(answer);
+      if (!result) push({ role: "error", text: `${agent}'s answer didn't contain a finding. Try again.` });
+      else if ("none" in result) push({ role: "note", text: `Nothing to track: ${result.none}` });
+      else {
+        const f = result.finding;
+        update(k, (s) => {
+          if (!s.analysis) return s;
+          const n = s.analysis.findings.length + 1;
+          return {
+            ...s,
+            analysis: { ...s.analysis, findings: [...s.analysis.findings, f] },
+            chat: [...s.chat, { role: "note", text: `Added finding ${n}: ${f.title}`, findingId: findingId(f) }],
+          };
+        });
+      }
+    } catch (e) {
+      push({ role: "error", text: errorText(e) });
+    } finally {
+      setChatRunning((c) => ({ ...c, [k]: false }));
+      setChatStatus((c) => ({ ...c, [k]: undefined }));
     }
   };
 
@@ -1137,6 +1187,14 @@ export default function App() {
     onCancel: () => key && runIds.current[`chat-${key}`] && api.claudeCancel(runIds.current[`chat-${key}`]),
     onClear: () => key && update(key, (s) => ({ ...s, chat: [] })),
     onHide: () => setChatOpen(false),
+    // Not while the analysis re-runs: its result replaces the findings and would drop the new one.
+    canPromote: !!analysis && !run?.running,
+    onPromote: promoteAnswer,
+    onOpenFinding: (id: string) => {
+      const i = analysis?.findings.findIndex((f) => findingId(f) === id) ?? -1;
+      if (i >= 0) { setTab("analysis"); setOutlineKey(`f${i}`); setFocusPane("outline"); }
+    },
+    status: key ? chatStatus[key] : undefined,
   };
 
   // ⌘F / Ctrl+F: the search lives in the file diff, so switch to it, then open or focus the search box.
